@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 vello = "0.8.0"
-anyhow = "1.0.102"
+anyhow = "1.0.105"
 pollster = "0.4.0"
 ui-events-winit = "0.3"
 ui-events = "0.3"
