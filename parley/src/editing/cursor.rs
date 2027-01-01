@@ -20,9 +20,11 @@ pub struct Cursor {
 
 impl Cursor {
     /// Creates a new cursor from the given byte index and affinity.
+    ///
+    /// An index inside a grapheme is moved to the start of it.
     pub fn from_byte_index<B: Brush>(layout: &Layout<B>, index: usize, affinity: Affinity) -> Self {
         if let Some(cluster) = Cluster::from_byte_index(layout, index) {
-            let index = cluster.text_range().start;
+            let index = cluster.grapheme_range().start;
             Self {
                 index,
                 affinity: if index != 0 {
@@ -42,27 +44,29 @@ impl Cursor {
 
     /// Creates a new cursor from the given coordinates.
     pub fn from_point<B: Brush>(layout: &Layout<B>, x: f32, y: f32) -> Self {
-        let (index, affinity) = if let Some((cluster, side)) = Cluster::from_point(layout, x, y) {
-            let is_leading = side == ClusterSide::Left;
-            if cluster.is_rtl() {
-                if is_leading {
-                    (cluster.text_range().end, Affinity::Upstream)
+        let (index, affinity) =
+            if let Some((cluster, side)) = Cluster::from_point_by_grapheme(layout, x, y) {
+                let is_leading = side == ClusterSide::Left;
+                let (first, last) = cluster.grapheme_ends();
+                if cluster.is_rtl() {
+                    if is_leading {
+                        (last.text_range().end, Affinity::Upstream)
+                    } else {
+                        (first.text_range().start, Affinity::Downstream)
+                    }
                 } else {
-                    (cluster.text_range().start, Affinity::Downstream)
+                    // We never want to position the cursor _after_ a hard
+                    // line since that cursor appears visually at the start
+                    // of the next line
+                    if is_leading || last.is_line_break() == Some(BreakReason::Explicit) {
+                        (first.text_range().start, Affinity::Downstream)
+                    } else {
+                        (last.text_range().end, Affinity::Upstream)
+                    }
                 }
             } else {
-                // We never want to position the cursor _after_ a hard
-                // line since that cursor appears visually at the start
-                // of the next line
-                if is_leading || cluster.is_line_break() == Some(BreakReason::Explicit) {
-                    (cluster.text_range().start, Affinity::Downstream)
-                } else {
-                    (cluster.text_range().end, Affinity::Upstream)
-                }
-            }
-        } else {
-            (layout.data.text_len, Affinity::Downstream)
-        };
+                (layout.data.text_len, Affinity::Downstream)
+            };
         Self { index, affinity }
     }
 
@@ -113,7 +117,7 @@ impl Cursor {
         Self::from_byte_index(layout, self.index, self.affinity)
     }
 
-    /// Returns a new cursor that is positioned at the previous cluster boundary
+    /// Returns a new cursor that is positioned at the previous grapheme boundary
     /// in visual order.
     #[must_use]
     pub fn previous_visual<B: Brush>(&self, layout: &Layout<B>) -> Self {
@@ -122,16 +126,16 @@ impl Cursor {
             if left.is_soft_line_break() {
                 if left.is_rtl() && self.affinity == Affinity::Upstream {
                     let index = if right.is_rtl() {
-                        left.text_range().start
+                        left.grapheme_range().start
                     } else {
-                        left.text_range().end
+                        left.grapheme_range().end
                     };
                     return Self::from_byte_index(layout, index, Affinity::Downstream);
                 } else if !left.is_rtl() && self.affinity == Affinity::Downstream {
                     let index = if right.is_rtl() {
-                        right.text_range().end
+                        right.grapheme_range().end
                     } else {
-                        right.text_range().start
+                        right.grapheme_range().start
                     };
                     return Self::from_byte_index(layout, index, Affinity::Upstream);
                 }
@@ -139,16 +143,16 @@ impl Cursor {
         }
         if let Some(left) = left {
             let index = if left.is_rtl() {
-                left.text_range().end
+                left.grapheme_range().end
             } else {
-                left.text_range().start
+                left.grapheme_range().start
             };
             return Self::from_byte_index(layout, index, affinity_for_dir(left.is_rtl(), false));
         }
         *self
     }
 
-    /// Returns a new cursor that is positioned at the next cluster boundary
+    /// Returns a new cursor that is positioned at the next grapheme boundary
     /// in visual order.
     #[must_use]
     pub fn next_visual<B: Brush>(&self, layout: &Layout<B>) -> Self {
@@ -157,32 +161,32 @@ impl Cursor {
             if left.is_soft_line_break() {
                 if left.is_rtl() && self.affinity == Affinity::Downstream {
                     let index = if right.is_rtl() {
-                        right.text_range().end
+                        right.grapheme_range().end
                     } else {
-                        right.text_range().start
+                        right.grapheme_range().start
                     };
                     return Self::from_byte_index(layout, index, Affinity::Upstream);
                 } else if !left.is_rtl() && self.affinity == Affinity::Upstream {
                     let index = if right.is_rtl() {
-                        right.text_range().end
+                        right.grapheme_range().end
                     } else {
-                        right.text_range().start
+                        right.grapheme_range().start
                     };
                     return Self::from_byte_index(layout, index, Affinity::Downstream);
                 }
             }
             let index = if right.is_rtl() {
-                right.text_range().start
+                right.grapheme_range().start
             } else {
-                right.text_range().end
+                right.grapheme_range().end
             };
             return Self::from_byte_index(layout, index, affinity_for_dir(right.is_rtl(), true));
         }
         if let Some(right) = right {
             let index = if right.is_rtl() {
-                right.text_range().start
+                right.grapheme_range().start
             } else {
-                right.text_range().end
+                right.grapheme_range().end
             };
             return Self::from_byte_index(layout, index, affinity_for_dir(right.is_rtl(), true));
         }

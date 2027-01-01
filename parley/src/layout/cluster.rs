@@ -58,7 +58,7 @@ impl<'a, B: Brush> Cluster<'a, B> {
     ///
     /// This is usually the expected behaviour when hit-testing clusters for "hover" or "click" functionality.
     pub fn from_point_exact(layout: &'a Layout<B>, x: f32, y: f32) -> Option<(Self, ClusterSide)> {
-        Cluster::from_point_impl(layout, x, y, true)
+        Cluster::from_point_impl(layout, x, y, true, false)
     }
 
     /// Returns the cluster and side which is at the specified position in the given layout. If no cluster is
@@ -66,7 +66,17 @@ impl<'a, B: Brush> Cluster<'a, B> {
     ///
     /// This is usually the expected behaviour when hit-testing clusers for text selection or caret positioning.
     pub fn from_point(layout: &'a Layout<B>, x: f32, y: f32) -> Option<(Self, ClusterSide)> {
-        Cluster::from_point_impl(layout, x, y, false)
+        Cluster::from_point_impl(layout, x, y, false, false)
+    }
+
+    /// Like [`Cluster::from_point`], but the side is that of the whole grapheme
+    /// the cluster belongs to: what decides which edge of it a caret goes to.
+    pub(crate) fn from_point_by_grapheme(
+        layout: &'a Layout<B>,
+        x: f32,
+        y: f32,
+    ) -> Option<(Self, ClusterSide)> {
+        Cluster::from_point_impl(layout, x, y, false, true)
     }
 
     /// Returns the cluster and side for the given layout and point.
@@ -75,6 +85,7 @@ impl<'a, B: Brush> Cluster<'a, B> {
         x: f32,
         y: f32,
         exact: bool,
+        by_grapheme: bool,
     ) -> Option<(Self, ClusterSide)> {
         let mut path = ClusterPath::default();
         if let Some((line_index, line)) = layout.line_for_offset(y) {
@@ -106,12 +117,18 @@ impl<'a, B: Brush> Cluster<'a, B> {
                             if x < edge && exact {
                                 continue;
                             }
-                            let side = if x <= edge + cluster_advance * 0.5 {
+                            let cluster = path.cluster(layout)?;
+                            let middle = if by_grapheme {
+                                cluster.grapheme_middle(edge)
+                            } else {
+                                edge + cluster_advance * 0.5
+                            };
+                            let side = if x <= middle {
                                 ClusterSide::Left
                             } else {
                                 ClusterSide::Right
                             };
-                            return Some((path.cluster(layout)?, side));
+                            return Some((cluster, side));
                         }
                     }
                     LineItem::InlineBox(inline_box) => {
@@ -146,6 +163,62 @@ impl<'a, B: Brush> Cluster<'a, B> {
     /// Returns the range of text that defines the cluster.
     pub fn text_range(&self) -> Range<usize> {
         self.data.text_range(self.run.data)
+    }
+
+    /// Returns `true` if the cluster continues the grapheme of the cluster
+    /// logically before it, so that no caret goes between the two.
+    pub(crate) fn is_grapheme_continuation(&self) -> bool {
+        self.data.is_grapheme_continuation()
+    }
+
+    /// Returns the logically first and last cluster of the grapheme this
+    /// cluster belongs to.
+    ///
+    /// A cluster is a single character, and a grapheme — what a reader takes
+    /// for one character — can be several.
+    pub(crate) fn grapheme_ends(&self) -> (Self, Self) {
+        let mut first = self.clone();
+        while first.is_grapheme_continuation() {
+            let Some(previous) = first.previous_logical() else {
+                break;
+            };
+            first = previous;
+        }
+        let mut last = self.clone();
+        while let Some(next) = last.next_logical() {
+            if !next.is_grapheme_continuation() {
+                break;
+            }
+            last = next;
+        }
+        (first, last)
+    }
+
+    /// Returns the range of text of the grapheme this cluster belongs to.
+    pub fn grapheme_range(&self) -> Range<usize> {
+        let (first, last) = self.grapheme_ends();
+        first.text_range().start..last.text_range().end
+    }
+
+    /// Returns the middle of the part of this cluster's grapheme that is in its
+    /// run, given the cluster's own left edge.
+    fn grapheme_middle(&self, edge: f32) -> f32 {
+        let index = self.path.logical_index();
+        let before: f32 = (1..=index)
+            .rev()
+            .map_while(|index| {
+                let continues = self.run.get(index)?.is_grapheme_continuation();
+                continues.then(|| self.run.get(index - 1))?
+            })
+            .map(|cluster| cluster.advance())
+            .sum();
+        let after: f32 = (index + 1..)
+            .map_while(|index| self.run.get(index))
+            .take_while(|cluster| cluster.is_grapheme_continuation())
+            .map(|cluster| cluster.advance())
+            .sum();
+        let left = edge - if self.is_rtl() { after } else { before };
+        left + (before + self.advance() + after) * 0.5
     }
 
     /// Returns the first style that applies to the cluster. If the cluster contains multiple glyphs

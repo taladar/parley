@@ -37,6 +37,7 @@ pub(crate) struct ClusterData {
 impl ClusterData {
     pub(crate) const LIGATURE_START: u16 = 1;
     pub(crate) const LIGATURE_COMPONENT: u16 = 2;
+    pub(crate) const GRAPHEME_CONTINUATION: u16 = 4;
 
     #[inline(always)]
     pub(crate) fn is_ligature_start(self) -> bool {
@@ -46,6 +47,11 @@ impl ClusterData {
     #[inline(always)]
     pub(crate) fn is_ligature_component(self) -> bool {
         self.flags & Self::LIGATURE_COMPONENT != 0
+    }
+
+    #[inline(always)]
+    pub(crate) fn is_grapheme_continuation(self) -> bool {
+        self.flags & Self::GRAPHEME_CONTINUATION != 0
     }
 
     #[inline(always)]
@@ -702,6 +708,15 @@ fn process_clusters<I: Iterator<Item = (usize, char)>>(
             Direction::Ltr => next_cluster - current_cluster,
             Direction::Rtl => last_cluster - current_cluster,
         };
+    // The analysis of a cluster's `i`th character in the order characters are
+    // visited, which is backwards in RTL. The style stays the one given.
+    let info_of = |cluster: u32, num_components: u32, i: u32, style_index: u16| {
+        let index = match direction {
+            Direction::Ltr => cluster + i,
+            Direction::Rtl => cluster + num_components - 1 - i,
+        };
+        (char_infos[index as usize].0, style_index)
+    };
     let mut last_cluster_id: u32 = match direction {
         Direction::Ltr => 0,
         Direction::Rtl => char_infos.len() as u32,
@@ -737,7 +752,7 @@ fn process_clusters<I: Iterator<Item = (usize, char)>>(
 
             push_cluster(
                 clusters,
-                char_info,
+                info_of(cluster_id, num_components, 0, char_info.1),
                 cluster_start_char,
                 cluster_glyph_offset,
                 cluster_advance,
@@ -760,7 +775,7 @@ fn process_clusters<I: Iterator<Item = (usize, char)>>(
                     };
                     push_cluster(
                         clusters,
-                        char_info_,
+                        info_of(cluster_id, num_components, i, char_info_.1),
                         cluster_start_char,
                         cluster_glyph_offset,
                         cluster_advance,
@@ -821,7 +836,7 @@ fn process_clusters<I: Iterator<Item = (usize, char)>>(
             let ligature_advance = cluster_advance / num_components as f32;
             push_cluster(
                 clusters,
-                char_info,
+                info_of(cluster_id, num_components, 0, char_info.1),
                 cluster_start_char,
                 cluster_glyph_offset,
                 ligature_advance,
@@ -843,7 +858,7 @@ fn process_clusters<I: Iterator<Item = (usize, char)>>(
                 };
                 push_cluster(
                     clusters,
-                    component_char_info,
+                    info_of(cluster_id, num_components, i, component_char_info.1),
                     char,
                     cluster_glyph_offset,
                     ligature_advance,
@@ -949,9 +964,14 @@ fn push_cluster(
         }
     };
 
+    let mut flags = u16::from(&cluster_type);
+    if char_info.0.is_grapheme_continuation() {
+        flags |= ClusterData::GRAPHEME_CONTINUATION;
+    }
+
     clusters.push(ClusterData {
         info: ClusterInfo::new(char_info.0.boundary, cluster_start_char.1),
-        flags: (&cluster_type).into(),
+        flags,
         style_index: char_info.1,
         glyph_len: final_glyph_len,
         text_len: cluster_start_char.1.len_utf8() as u8,

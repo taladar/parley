@@ -3,5 +3,6 @@
 
 mod test_analysis;
 mod test_builders;
+mod test_graphemes;
 mod test_paragraphs;
 mod utils;

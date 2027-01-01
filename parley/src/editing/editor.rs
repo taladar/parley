@@ -12,6 +12,8 @@ use core::{
     ops::Range,
 };
 
+use icu_properties::props::Script;
+
 use crate::editing::{Cursor, Selection};
 use crate::inline_box::InlineBox;
 use crate::layout::{Affinity, Alignment, AlignmentOptions, Layout};
@@ -33,19 +35,44 @@ use crate::layout::LayoutAccessibility;
 #[cfg(feature = "accesskit")]
 use accesskit::{Node, NodeId, TreeUpdate};
 
-/// The byte offset of the last grapheme-cluster boundary strictly before the end
-/// of `text`, i.e. the start of the grapheme a backspace at the end should
-/// remove. Returns `None` for empty text.
-fn previous_grapheme_boundary<B: Brush>(layout_cx: &LayoutContext<B>, text: &str) -> Option<usize> {
-    if text.is_empty() {
-        return None;
-    }
-    layout_cx
-        .analysis_data_sources
+/// The byte offset a backspace at the end of `text` should delete from. Returns
+/// `None` for empty text.
+///
+/// Most graphemes go whole: an emoji sequence, a CRLF, and a letter with its
+/// marks in the scripts whose readers take the two for one letter. In the other
+/// scripts (Arabic, Hebrew, Thai, the Indic ones, …) the marks are typed one by
+/// one, so they come off one by one, last first. A variation selector shows
+/// nothing by itself and always goes with the character it selects.
+fn backdelete_start<B: Brush>(layout_cx: &LayoutContext<B>, text: &str) -> Option<usize> {
+    let sources = &layout_cx.analysis_data_sources;
+    let start = sources
         .grapheme_segmenter()
         .segment_str(text)
         .take_while(|boundary| *boundary < text.len())
-        .last()
+        .last()?;
+    let grapheme = text.get(start..)?;
+    let base = grapheme.chars().next()?;
+    let properties = sources.properties(base);
+    let whole = base == '\r'
+        || properties.is_emoji_or_pictograph()
+        || properties.is_region_indicator()
+        || matches!(
+            properties.script(),
+            Script::Latin
+                | Script::Greek
+                | Script::Cyrillic
+                | Script::Hiragana
+                | Script::Katakana
+                | Script::Hangul
+        );
+    if whole {
+        return Some(start);
+    }
+    grapheme
+        .char_indices()
+        .rev()
+        .find(|(_, ch)| !sources.properties(*ch).is_variation_selector())
+        .map_or(Some(start), |(offset, _)| Some(start + offset))
 }
 
 /// The byte offset of the first grapheme-cluster boundary strictly after `from`
@@ -333,7 +360,10 @@ where
         }
     }
 
-    /// Delete the selection or the previous cluster (typical ‘backspace’ behavior).
+    /// Delete the selection or the previous character (typical ‘backspace’ behavior).
+    ///
+    /// That is the whole grapheme for emoji, CRLF and the scripts whose readers
+    /// take a letter and its marks for one; elsewhere it is the last code point.
     pub fn backdelete(&mut self) {
         if self.editor.selection.is_collapsed() {
             // Upstream cluster
@@ -346,14 +376,11 @@ where
             {
                 let range = cluster.text_range();
                 let end = range.end;
-                // Delete one *grapheme cluster* — the unit a reader perceives as
-                // a character. Deleting one `char` peels a grapheme apart one
-                // codepoint at a time.
                 let Some(start) = self
                     .editor
                     .buffer
                     .get(..end)
-                    .and_then(|text| previous_grapheme_boundary(self.layout_cx, text))
+                    .and_then(|text| backdelete_start(self.layout_cx, text))
                 else {
                     return;
                 };

@@ -131,6 +131,7 @@ impl CharInfo {
     const EMOJI_OR_PICTOGRAPH_SHIFT: u8 = 3;
     const CONTRIBUTES_TO_SHAPING_SHIFT: u8 = 4;
     const FORCE_NORMALIZE_SHIFT: u8 = 5;
+    const GRAPHEME_CONTINUATION_SHIFT: u8 = 6;
 
     #[allow(
         dead_code,
@@ -146,6 +147,7 @@ impl CharInfo {
     const EMOJI_OR_PICTOGRAPH_MASK: u8 = 1 << Self::EMOJI_OR_PICTOGRAPH_SHIFT;
     const CONTRIBUTES_TO_SHAPING_MASK: u8 = 1 << Self::CONTRIBUTES_TO_SHAPING_SHIFT;
     const FORCE_NORMALIZE_MASK: u8 = 1 << Self::FORCE_NORMALIZE_SHIFT;
+    const GRAPHEME_CONTINUATION_MASK: u8 = 1 << Self::GRAPHEME_CONTINUATION_SHIFT;
 
     fn new(
         boundary: Boundary,
@@ -211,6 +213,13 @@ impl CharInfo {
     #[inline(always)]
     pub(crate) fn force_normalize(self) -> bool {
         self.flags & Self::FORCE_NORMALIZE_MASK != 0
+    }
+
+    /// Whether this character continues the grapheme cluster of the one before
+    /// it, so that no caret goes between the two.
+    #[inline(always)]
+    pub(crate) fn is_grapheme_continuation(self) -> bool {
+        self.flags & Self::GRAPHEME_CONTINUATION_MASK != 0
     }
 }
 
@@ -535,6 +544,8 @@ pub(crate) fn analyze_text<B: Brush>(
             next_mandatory_linebreak
         });
 
+    mark_grapheme_continuations(lcx, text);
+
     if needs_bidi_resolution {
         lcx.bidi.resolve(
             text.chars().zip(
@@ -544,6 +555,36 @@ pub(crate) fn analyze_text<B: Brush>(
             ),
             None,
         );
+    }
+}
+
+/// Marks every character of `text` that does not start a grapheme cluster.
+///
+/// This goes over the whole text rather than over an item at a time, as shaping
+/// does: a style change inside a grapheme splits the item, not the grapheme.
+fn mark_grapheme_continuations<B: Brush>(lcx: &mut LayoutContext<B>, text: &str) {
+    if text.is_ascii() {
+        // The only ASCII grapheme of more than one character is CRLF.
+        let mut previous = 0;
+        for (byte, (info, _)) in text.bytes().zip(lcx.info.iter_mut()) {
+            if previous == b'\r' && byte == b'\n' {
+                info.flags |= CharInfo::GRAPHEME_CONTINUATION_MASK;
+            }
+            previous = byte;
+        }
+        return;
+    }
+    let mut boundaries = lcx
+        .analysis_data_sources
+        .grapheme_segmenter()
+        .segment_str(text);
+    let mut boundary = boundaries.next();
+    for ((index, _), (info, _)) in text.char_indices().zip(lcx.info.iter_mut()) {
+        if boundary == Some(index) {
+            boundary = boundaries.next();
+        } else {
+            info.flags |= CharInfo::GRAPHEME_CONTINUATION_MASK;
+        }
     }
 }
 
